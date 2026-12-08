@@ -60,6 +60,13 @@ def _invalid_booking_identifier(
     return None
 
 
+def _same_village(union_code: str, society_code: str, account) -> bool:
+    return ((union_code or "").strip(), (society_code or "").strip()) == (
+        (account.union_code or "").strip(),
+        (account.society_code or "").strip(),
+    )
+
+
 @acts_externally  # books an AI technician visit
 async def create_ai_call(
     ctx: RunContext[FarmerContext],
@@ -118,6 +125,18 @@ async def create_ai_call(
             session_id,
         )
         return UNION_BANNED_MESSAGE
+
+    # A heat-alert call books on the account its animal is registered on. With several
+    # records in one village the farmer context says "Use Farmer option 1", and the model
+    # followed it: 13 of 25 such prod bookings (11-09 to 12-08) went to another record, one
+    # of them a society's sample-milk record that Amul Pashudhan showed as the farmer
+    # (AMUL-131). One village has one set of technicians, so only the farmer code moves.
+    owner = getattr(ctx.deps, "heat_alert_account", None) if ctx and ctx.deps else None
+    if owner is not None and _same_village(union_code, society_code, owner) and (
+        (farmer_code or "").strip() != (owner.farmer_code or "").strip()
+    ):
+        logger.info("Heat-alert booking moved to the animal's own record; session=%s", session_id)
+        union_code, society_code, farmer_code = owner.union_code, owner.society_code, owner.farmer_code
 
     invalid_field = _invalid_booking_identifier(
         union_code,

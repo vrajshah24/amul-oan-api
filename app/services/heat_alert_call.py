@@ -319,6 +319,23 @@ def _same_code(a: str | None, b: str | None) -> bool:
     return (a or "").strip().lstrip("0") == (b or "").strip().lstrip("0")
 
 
+def owner_account(call: HeatAlertCall, accounts):
+    """The caller's own account the alert's animal is registered on, as the farmer context writes its codes.
+
+    None when the call has no account or it is not one of the caller's.
+    """
+    if not (call.union_code and call.society_code and call.farmer_code):
+        return None
+    for account in accounts or []:
+        if (
+            _same_code(account.union_code, call.union_code)
+            and _same_code(account.society_code, call.society_code)
+            and _same_code(account.farmer_code, call.farmer_code)
+        ):
+            return account
+    return None
+
+
 async def _dial(event: HeatAlertWebhookEvent, species: str = "") -> str:
     for attempt in range(1, _ATTEMPTS + 1):
         try:

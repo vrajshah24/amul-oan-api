@@ -56,6 +56,7 @@ from app.llm_core import Step, runtime
 from app.model_boundary_capture import boundary_capture_context
 from app.turn.types import AgentInput, AgentInputStep, ClassifierResult, Pretranslated, StalenessCheck, Turn
 from app.utils import history_ttl, trim_history, update_message_history
+from app.services import heat_alert_call
 from app.voice import outbound as _outbound
 from app.voice.classifiers import TELEPHONY_TERMINATE_CALL_TOKEN, RenderForCaller, _canned_for_caller
 from app.voice.farmer import (
@@ -199,13 +200,23 @@ _BOOKED_CALL_CLOSING = {
 }
 
 
-def _heat_alert_hint(call) -> str:
-    """This turn is the farmer's answer to Sarlaben's heat-alert call."""
-    account = (
-        f"union {call.union_code}, society {call.society_code}, farmer code {call.farmer_code}"
-        if call.union_code and call.society_code and call.farmer_code
-        else "the farmer's account from the farmer context"
-    )
+def _heat_alert_hint(call, owner: Optional[FarmerAccount] = None) -> str:
+    """This turn is the farmer's answer to Sarlaben's heat-alert call.
+
+    ``owner`` is the caller's account the animal is registered on. The farmer context's
+    "Use Farmer option 1" rule for several records in one village must not win over it
+    (AMUL-131).
+    """
+    if owner is not None:
+        account = (
+            f"union {owner.union_code}, society {owner.society_code}, farmer code {owner.farmer_code}. "
+            "The animal is registered on this account: book on it even where the farmer context says "
+            "to use another Farmer option"
+        )
+    elif call.union_code and call.society_code and call.farmer_code:
+        account = f"union {call.union_code}, society {call.society_code}, farmer code {call.farmer_code}"
+    else:
+        account = "the farmer's account from the farmer context"
     species = (
         f"The animal is a {call.species} (from the farmer's animal records): do not ask whether it is a cow or "
         f"a buffalo, use species {call.species} in create_ai_call unless the farmer says otherwise."
@@ -618,6 +629,11 @@ async def _voice_agent_input(
         heat_alert_event_id=(
             turn.call.heat_alert.event_id if turn.call is not None and turn.call.heat_alert else None
         ),
+        heat_alert_account=(
+            heat_alert_call.owner_account(turn.call.heat_alert, farmer_accounts)
+            if turn.call is not None and turn.call.heat_alert
+            else None
+        ),
     )
     # A request that a newer one has taken over does not book.
     deps.set_staleness_check(is_stale)
@@ -663,7 +679,7 @@ async def _voice_agent_input(
     if turn.call is not None and turn.call.heat_alert is not None:
         model_input_history.append(
             ModelRequest(parts=[UserPromptPart(content=(
-                "Hints for the current user query:\n" + _heat_alert_hint(turn.call.heat_alert)
+                "Hints for the current user query:\n" + _heat_alert_hint(turn.call.heat_alert, deps.heat_alert_account)
             ))])
         )
     if outbound_milk_hint is not None:
