@@ -358,6 +358,15 @@ _PROTECTED_OUTPUT = {
 # Chars to hold back in streaming so a forming match completes before flushing
 # (> the longest model rendering of any protected term).
 _PROTECTED_STREAM_HOLDBACK = 80
+# The buffer's two edges are not the reply's edges, and a rule there could not see
+# what a lookaround needs. At the end, a lookahead passed before the next chunk
+# arrived: રામેશ|્વર was shortened to રમેશ્વર, અમુલ|ભાઈ became અમૂલભાઈ, and Bengali
+# অমূল|্য (priceless) became the brand. At the start, the characters just sent were
+# gone: અ|કુદરતી સાઇલેજ (unnatural) became નેચરલ સાઇલેજ. So mid-stream a match is
+# replaced only once SETTLE characters follow it, and the last CONTEXT characters
+# sent stay in view; matches that begin in them were already final.
+_PROTECTED_STREAM_SETTLE = 16
+_PROTECTED_STREAM_CONTEXT = 16
 
 
 def _protected_output_triggers(source_text: str, target_lang: str):
@@ -392,18 +401,30 @@ def _apply_protected_output(text: str, triggers) -> str:
     return text
 
 
+def _apply_protected_output_settled(text: str, triggers, sent: int, settle: int) -> str:
+    """``_apply_protected_output`` for a streaming buffer: ``text[:sent]`` was already
+    sent and stays as it is, and a match ending in the last ``settle`` characters waits."""
+    for rx, pinned in triggers:
+        end = len(text) - settle
+        text = rx.sub(lambda m: m.expand(pinned) if m.start() >= sent and m.end() <= end else m.group(0), text)
+    return text
+
+
 async def _buffered_protected_stream(stream, triggers):
     """Yield chunks while replacing protected renderings across chunk boundaries:
     hold back a tail long enough to contain a forming match, replace on the buffer,
-    emit the safe prefix, and flush the remainder at the end."""
+    emit the safe prefix, and flush the remainder at the end. The reply comes out as
+    ``_apply_protected_output`` gives it on the whole text, however it was chunked."""
+    sent = ""
     buf = ""
     async for chunk in stream:
         buf += chunk
-        buf = _apply_protected_output(buf, triggers)
+        buf = _apply_protected_output_settled(sent + buf, triggers, len(sent), _PROTECTED_STREAM_SETTLE)[len(sent):]
         if len(buf) > _PROTECTED_STREAM_HOLDBACK:
-            yield buf[:-_PROTECTED_STREAM_HOLDBACK]
-            buf = buf[-_PROTECTED_STREAM_HOLDBACK:]
-    buf = _apply_protected_output(buf, triggers)
+            out, buf = buf[:-_PROTECTED_STREAM_HOLDBACK], buf[-_PROTECTED_STREAM_HOLDBACK:]
+            sent = (sent + out)[-_PROTECTED_STREAM_CONTEXT:]
+            yield out
+    buf = _apply_protected_output_settled(sent + buf, triggers, len(sent), 0)[len(sent):]
     if buf:
         yield buf
 
